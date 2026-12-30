@@ -411,23 +411,8 @@ def _format_pln(amount: float) -> str:
 
 
 def _fallback_analysis(record: dict[str, Any], _critique_notes: Iterable[str] = ()) -> PositionAnalysis:
-    if record.get("check_order"):
-        receipt = record.get("later_pz_date")
-        hint = (
-            f"Późniejsze przyjęcie z {receipt} od tego samego dostawcy nie potwierdza realizacji tego zamówienia."
-            if receipt else "Nie widać późniejszego przyjęcia tego towaru od tego samego dostawcy."
-        )
-        return PositionAnalysis(
-            sku=str(record["sku"]), adjusted_cartons_qty=0, priority="SPRAWDZ_W_DRODZE",
-            rationale_short="Przed kolejnym zakupem sprawdź wcześniejsze zamówienie u dostawcy.",
-            rationale_detailed=(
-                f"Łączna ilość na zamówieniach z 90 dni: {record['zd_qty_90d']:g} "
-                f"{str(record.get('unit', 'j.m.')).rstrip('.')}. {hint} "
-                "Sprawdź, ile jeszcze ma dotrzeć, zanim zamówisz ponownie."
-            ),
-        )
     if record.get("navireo"):
-        return _navireo_decision(record, None)
+        return _navireo_decision(record)
     pack_size = max(1, int(record.get("pack_size", 1)))
     cartons = max(0, int(record.get("cartons_qty", 0)))
     margin_14d = float(record.get("margin_14d_pct", 0))
@@ -567,116 +552,41 @@ def _normalise_analysis(record: dict[str, Any], analysis: PositionAnalysis) -> d
     }
 
 
-def _purchase_case(record: dict[str, Any]) -> tuple[str, str, str]:
-    """Only fixed vocabulary leaves the application, never free text from ERP."""
-    name = str(record["product_name"]).casefold()
-    families = {
-        "dekoracje bożonarodzeniowe": ("bombk", "choink", "bożonarodz", "mikołaj", "świątecz"),
-        "dekoracje wielkanocne": ("wielkanoc", "pisank"),
-        "artykuły sylwestrowe": ("zimne ognie", "sylwest", "fajerwerk"),
-        "akcesoria zimowe": ("śnieg", "skrobaczka do szyb", "odmrażacz", "sanki"),
-        "dekoracje": ("gwiazda", "gałązka", "kokarda", "dekorac", "zawieszka", "kwiat"),
-        "wyposażenie kuchni": ("talerz", "szklanka", "kubek", "butelka", "sztuć"),
-        "artykuły gospodarcze": ("płyn", "mydło", "szczotka", "mop ", "reklamówka", "papier"),
-        "tekstylia domowe": ("dywan", "wycieracz", "obrus", "poduszka", "ręcznik"),
-        "artykuły techniczne": ("żarówka", "płytka", "panel ", "siekiera", "emalia", "uchwyt"),
-    }
-    family = next((label for label, terms in families.items() if any(t in name for t in terms)), "nieustalony")
-    stock = float(record["current_stock"])
-    sales = float(record["sales_30d"])
-    if sales <= 0:
-        return family, "brak sprzedaży przez miesiąc", "brak podstaw do oceny tempa"
-    coverage = stock / (sales / 30 * record["lead_time_days"])
-    supply = (
-        "brak zapasu" if stock <= 0 else "zapas na mniej niż połowę czasu dostawy" if coverage < 0.5
-        else "zapas krótszy od dostawy" if coverage < 1 else "zapas wystarczy do dostawy"
-    )
-    recent = record["sales_14d"] / 14
-    previous = (sales - record["sales_14d"]) / 16
-    trend = (
-        "brak sprzedaży przez dwa tygodnie" if recent <= 0 else "sprzedaż przyspiesza" if recent > previous * 1.2
-        else "sprzedaż zwalnia" if recent < previous * 0.8 else "sprzedaż stabilna"
-    )
-    return family, supply, trend
-
-
-def _navireo_decision(record: dict[str, Any], advice: PositionAnalysis | None) -> PositionAnalysis:
-    sales = float(record["sales_30d"])
-    velocity = float(record.get("planning_velocity", sales / 30))
-    days = max(0, float(record["current_stock"])) / velocity if velocity > 0 else None
+def _navireo_decision(record: dict[str, Any]) -> PositionAnalysis:
+    days = record.get("stock_cover_days")
+    if days is None:
+        velocity = float(record.get("planning_velocity", 0))
+        days = max(0, float(record["current_stock"])) / velocity if velocity > 0 else None
     lead = int(record["lead_time_days"])
-    hold = advice.adjusted_cartons_qty == 0 if advice else sales <= 0
-    urgent = days is not None and days < lead
+    urgent = float(record.get("shortage_before_delivery", 0)) > 0
     coverage = (
-        "Brak sprzedaży w ostatnich 30 dniach" if days is None
+        "Brak danych o tempie sprzedaży" if days is None
         else "Brak zapasu" if days == 0
         else "Zapas na mniej niż jeden dzień" if days < 1
         else "Zapas na około jeden dzień" if days < 1.5
         else f"Zapas na około {days:.0f} dni"
     )
-    detail = f"{coverage}; przyjęty czas dostawy: {lead} dni. "
-    if advice:
-        short = advice.rationale_short
-        detail += advice.rationale_detailed
-    elif hold:
-        short = "Proponuję poczekać na potwierdzenie popytu."
-        detail += "Sprawdź, czy sprzedaż z poprzednich miesięcy ma szansę się powtórzyć."
-    else:
-        short = "Proponuję uzupełnić zapas." if not urgent else "Zapas nie wystarczy do dostawy; proponuję zamówić teraz."
-        detail += "Wielkość zakupu uwzględnia tempo sprzedaży i zapas bezpieczeństwa."
+    lead_source = "potwierdzony w ERP" if not record.get("estimated_lead_time") else "założony"
+    detail = (
+        f"{coverage}; czas dostawy wynosi {lead} dni. "
+        f"Termin jest {lead_source}; sprawdź datę ostatniego zamówienia, bo ERP nie obejmuje wszystkich zakupów."
+    )
+    short = (
+        "Sugeruję zamówić teraz, bo zapas może nie wystarczyć do dostawy."
+        if urgent
+        else "Proponuję uzupełnić zapas zgodnie z wyliczoną ilością."
+    )
     return PositionAnalysis(
-        sku=str(record["sku"]), adjusted_cartons_qty=0 if hold else record["cartons_qty"],
-        priority="WSTRZYMAJ" if hold else "PILNE" if urgent else "STANDARD",
+        sku=str(record["sku"]), adjusted_cartons_qty=max(0, int(record.get("cartons_qty", 0))),
+        priority="PILNE" if urgent else "STANDARD",
         rationale_short=short, rationale_detailed=detail,
     )
 
 
 def _navireo_analyses(
-    candidates: list[dict[str, Any]], client: LLMResponder | None, calls: list[dict[str, Any]],
+    candidates: list[dict[str, Any]],
 ) -> list[dict[str, Any]]:
-    if client is None or getattr(client, "offline", False):
-        return [_normalise_analysis(row, _fallback_analysis(row)) for row in candidates]
-
-    cases: dict[tuple[str, str, str], str] = {}
-    for row in candidates:
-        if not row.get("check_order"):
-            cases.setdefault(_purchase_case(row), f"C{len(cases) + 1}")
-    advice: dict[str, PositionAnalysis] = {}
-    if cases:
-        system = (
-            "Doradzasz polskiemu kupcowi, czy warto uzupełniać zapas dziś. " + _polish_date_context()
-            + " Oceniasz scenariusze, nie zamówienia. Dla każdego kodu zwróć jedną analizę, kod w polu sku. "
-            "Pole adjusted_cartons_qty jest decyzją dla jednej umownej partii: 1 = proponujesz zakup, "
-            "0 = proponujesz poczekać. Ilości wylicza kupiec lokalnie. Nie wymieniaj liczb, kodów, partii, "
-            "kartonów, marży, promocji, cen, dostawców ani dokumentów. Nie twierdź, że wykonano operację. "
-            "Oceń, czy dotychczasowa sprzedaż powtórzy się po dostawie. Po świętach odróżnij końcówkę "
-            "sezonu od zwykłych towarów zimowych. Nie zgaduj przeznaczenia ani sezonu dla nieustalonego rodzaju. "
-            "Trend porównuje średnie dzienne z ostatnich dwóch tygodni i poprzednich szesnastu dni. "
-            "Wybierz WSTRZYMAJ przy decyzji 0, a PILNE lub STANDARD przy decyzji 1. "
-            "rationale_short: konkretna sugestia do 12 słów, zacznij od „Proponuję” lub „Sugeruję”, "
-            "np. „Proponuję poczekać, bo po świętach popyt na ozdoby zwykle spada.” "
-            "Nie używaj trybu rozkazującego. Pisz, że słabnie sprzedaż lub popyt, a nie sam towar. "
-            "Mów o zakupie konkretnego towaru, nie o przywracaniu ani odnawianiu oferty. "
-            "rationale_detailed: dokładnie dwa krótkie naturalne zdania po polsku o popycie i ryzyku, "
-            "bez skrótów i żargonu. Nie powtarzaj rady ani danych o czasie pokrycia zapasu."
-        )
-        human = "\n".join(" | ".join((code, *case)) for case, code in cases.items())
-        result = _invoke_analyst(client, system, human, calls)
-        advice = {item.sku: item for item in result.analyses}
-        if len(result.analyses) != len(cases) or set(advice) != set(cases.values()):
-            raise ValueError("LLM nie zwrócił dokładnie jednej oceny dla każdego przypadku")
-        if any(
-            (item.adjusted_cartons_qty, item.priority) not in {(0, "WSTRZYMAJ"), (1, "PILNE"), (1, "STANDARD")}
-            for item in advice.values()
-        ):
-            raise ValueError("Niespójna decyzja LLM dla przypadku zakupowego")
-    return [
-        _normalise_analysis(
-            row, _fallback_analysis(row) if row.get("check_order")
-            else _navireo_decision(row, advice[cases[_purchase_case(row)]]),
-        )
-        for row in candidates
-    ]
+    return [_normalise_analysis(row, _navireo_decision(row)) for row in candidates]
 
 
 def analyst_agent_node(
@@ -685,13 +595,14 @@ def analyst_agent_node(
 ) -> dict[str, Any]:
     candidates = state.get("candidates", [])
 
+    llm_calls = list(state.get("llm_calls", []))
+    if any(row.get("navireo") for row in candidates):
+        return {"analyses": _navireo_analyses(candidates), "llm_calls": llm_calls}
+
     if llm_client is None:
         settings = load_settings()
         llm_client = _configured_responder(settings=settings)
 
-    llm_calls = list(state.get("llm_calls", []))
-    if any(row.get("navireo") or row.get("check_order") for row in candidates):
-        return {"analyses": _navireo_analyses(candidates, llm_client, llm_calls), "llm_calls": llm_calls}
     if llm_client is not None:
         supplier_summary = state.get("supplier_summary", {})
         prompt_rows = []
@@ -827,8 +738,8 @@ def verifier_loop_node(state: OrderGraphState) -> dict[str, Any]:
         candidate = candidates_by_sku.get(sku)
         if candidate is None:
             continue
-        if candidate.get("check_order"):
-            verified.append(_normalise_analysis(candidate, _fallback_analysis(candidate)))
+        if candidate.get("navireo"):
+            verified.append(_normalise_analysis(candidate, _navireo_decision(candidate)))
             continue
 
         pack_size = max(1, int(candidate.get("pack_size", 1)))

@@ -140,37 +140,39 @@ def test_analyst_accepts_mocked_structured_output() -> None:
     assert "Najbliższa Wielkanoc:" in messages[0].content
 
 
-def test_navireo_groups_anonymous_cases_and_keeps_zd_out_of_llm_and_basket() -> None:
-    class Advisor:
-        def invoke(self, prompt):
-            content = prompt[1].content
-            assert content.count("C1 |") == 1 and "C2" not in content
-            assert "tekstylia domowe" in content and "sprzedaż przyspiesza" in content
-            assert not any(text in content for text in ("Dostawca", "SECRET", "9999", "2026", "bombka"))
-            return AnalystOutput(analyses=[PositionAnalysis(
-                sku="C1", priority="PILNE", adjusted_cartons_qty=1,
-                rationale_short="Proponuję zakup, bo rośnie popyt.",
-                rationale_detailed="Sprzedaż rośnie. Zapas może się szybko wyczerpać.",
-            )])
+def test_navireo_llm_cannot_change_quantity_or_priority_and_is_not_called() -> None:
+    class MustNotRun:
+        def invoke(self, _prompt):
+            pytest.fail("Navireo analysis must not call the LLM")
 
-    first = base_candidate(navireo=True, product_name="Dywan SECRET", sku="SECRET1", last_purchase_price=9999)
-    second = dict(first, sku="SECRET2", cartons_qty=5)
-    review = dict(first, sku="SECRET3", product_name="bombka", check_order=True, zd_qty_90d=1,
-                  later_pz_date="2026-12-12", cartons_qty=0)
-    result = run_order_graph([first, second, review], {}, llm_client=Advisor())
-    assert [a["adjusted_cartons_qty"] for a in result["analyses"]] == [3, 5, 0]
-    assert result["analyses"][2]["priority"] == "SPRAWDZ_W_DRODZE"
-    assert result["llm_usage"]["calls"] == 1
-    forced = verifier_loop_node({
-        "candidates": [review], "analyses": [{"sku": "SECRET3", "adjusted_cartons_qty": 7}]
+    candidate = base_candidate(
+        navireo=True,
+        cartons_qty=3,
+        total_units_qty=18,
+        pack_size=6,
+        shortage_before_delivery=4,
+        stock_cover_days=5.0,
+        last_zd_date="2026-12-10",
+        zd_qty_90d=900,
+    )
+    result = run_order_graph([candidate], {}, llm_client=MustNotRun())
+    analysis = result["analyses"][0]
+
+    assert analysis["adjusted_cartons_qty"] == 3
+    assert analysis["adjusted_units_qty"] == 18
+    assert analysis["priority"] == "PILNE"
+    assert result["llm_usage"]["calls"] == 0
+
+    forged = verifier_loop_node({
+        "candidates": [candidate],
+        "analyses": [{
+            "sku": candidate["sku"],
+            "adjusted_cartons_qty": 0,
+            "priority": "WSTRZYMAJ",
+        }],
     })
-    assert forced["analyses"][0]["adjusted_units_qty"] == 0
-    assert forced["supplier_summary"]["Dostawca Test"]["order_value"] == 0
-
-
-def test_missing_navireo_advice_cannot_silently_become_a_purchase() -> None:
-    with pytest.raises(ValueError, match="jednej oceny"):
-        run_order_graph([base_candidate(navireo=True)], {}, llm_client=MockLLM())
+    assert forged["analyses"][0]["adjusted_cartons_qty"] == 3
+    assert forged["analyses"][0]["priority"] == "PILNE"
 
 
 def test_polish_date_context_includes_easter_and_season() -> None:
