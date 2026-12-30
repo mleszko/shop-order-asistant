@@ -11,17 +11,18 @@
 ## Otwarte kwestie biznesowe
 
 - [ ] Uzgodnić sposób potwierdzania, częściowej realizacji i zamykania zamówień oraz powiązania ZD z PZ/FZ.
-- [ ] Potwierdzić jednostki zakupowe, wielkości opakowań, minima i czasy dostaw. Przed pełnym przebiegiem ocenić próbkę i ryzyko pominięcia towarów przyjętych od ostatniego ZD.
-- [ ] Ustalić okres ochronny i obsługę zamówień starszych niż 90 dni oraz spoza wybranego magazynu.
+- [ ] Potwierdzić jednostki zakupowe, wielkości opakowań i czasy dostaw. Do tego czasu raport oznacza niepotwierdzony termin i nie wymusza wielkości kartonu.
+- [ ] Zweryfikować listę magazynów, grup i cech w Navireo; uruchamiać raport osobno dla zatwierdzonego magazynu.
+- [ ] Traktować datę ZD jako informację, nie jako saldo w drodze; uzgodnić później, czy i jak ERP pozwala wiarygodnie wyliczyć otwarte ilości.
 - [ ] Później: „Nie proponuj przez … dni” dla kupca, z datą wygaśnięcia w lokalnej bazie, niezależnie od ZD i historii wysyłki raportu.
 - [ ] Ustalić retencję i zabezpieczenia lokalnej historii ZD/PZ oraz raportów.
 
 ## Uruchomienie próbki
 
-Ustawić lokalnie adres serwera, `DB_NAME`, `ERP_ALLOWED_DATABASE`, `ERP_WAREHOUSE`, `SQL_USER`, `SQL_PASS` i `OPENROUTER_API_KEY`. Z katalogu projektu:
+Ustawić lokalnie adres serwera, `DB_NAME`, zgodne `ERP_ALLOWED_DATABASE`, `ERP_WAREHOUSE` oraz konto SELECT-only (`SQL_USER`, `SQL_PASS`). Raport Navireo nie wymaga klucza LLM. Z katalogu projektu:
 
 ```sh
 python main.py --dry-run --preview --save-order-history
 ```
 
-Próbka celowo zawiera pozycje z wcześniejszymi ZD oraz bez nich. Nie służy do ekstrapolowania wartości całego zakupu. Raport pozostaje lokalny; opcja `--save-order-history` zapisuje wyłącznie do lokalnej bazy aplikacji.
+Raport jest ograniczony do wskazanego magazynu; można go zawęzić przez `--supplier "dokładna nazwa dostawcy"` albo nadpisać magazyn przez `--warehouse SYMBOL`. Próbka nie służy do ekstrapolowania wartości całego zakupu. Raport pozostaje lokalny; opcja `--save-order-history` zapisuje wyłącznie do lokalnej bazy aplikacji.
