@@ -140,11 +140,15 @@ def test_analyst_accepts_mocked_structured_output() -> None:
     assert "Najbliższa Wielkanoc:" in messages[0].content
 
 
-def test_navireo_llm_cannot_change_quantity_or_priority_and_is_not_called() -> None:
-    class MustNotRun:
-        def invoke(self, _prompt):
-            pytest.fail("Navireo analysis must not call the LLM")
+def test_navireo_llm_explains_but_cannot_change_quantity_or_priority() -> None:
+    class Responder(MockLLM):
+        def invoke(self, prompt):
+            output = super().invoke(prompt)
+            output.analyses[0].sku = "1"
+            output.analyses[0].adjusted_cartons_qty = 0
+            return output
 
+    responder = Responder()
     candidate = base_candidate(
         navireo=True,
         cartons_qty=3,
@@ -155,13 +159,15 @@ def test_navireo_llm_cannot_change_quantity_or_priority_and_is_not_called() -> N
         last_zd_date="2026-12-10",
         zd_qty_90d=900,
     )
-    result = run_order_graph([candidate], {}, llm_client=MustNotRun())
+    result = run_order_graph([candidate], {}, llm_client=responder)
     analysis = result["analyses"][0]
 
     assert analysis["adjusted_cartons_qty"] == 3
     assert analysis["adjusted_units_qty"] == 18
     assert analysis["priority"] == "PILNE"
-    assert result["llm_usage"]["calls"] == 0
+    assert analysis["rationale_short"] == "Proponuję uzupełnić zamówienie."
+    assert result["llm_usage"]["calls"] == 1
+    assert "Dostawca Test" not in "".join(message.content for message in responder.prompt)
 
     forged = verifier_loop_node({
         "candidates": [candidate],

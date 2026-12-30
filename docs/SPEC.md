@@ -1,7 +1,7 @@
 # Specyfikacja Systemu: Agent Zamówień Zakupowych (PO Assistant)
 
 ## 1. Architektura i przepływ (Human-in-the-Loop)
-System działa cyklicznie (Task Scheduler), pobiera zagregowane dane z jednego wybranego magazynu (Read-Only) i generuje lokalny interaktywny raport HTML oraz powiadomienie e-mail. W Alfie v1 decyzja i ilość pozostają po stronie pracownika; LLM nie zmienia sugestii dla danych Navireo.
+System działa cyklicznie (Task Scheduler), pobiera zagregowane dane z jednego wybranego magazynu (Read-Only) i generuje lokalny interaktywny raport HTML oraz powiadomienie e-mail. W Alfie v1 decyzja i ilość pozostają po stronie pracownika; Dla danych Navireo LLM pisze tylko uzasadnienia (w paczkach po 25 pozycji, bez nazw dostawców); ilości i priorytetów nie zmienia.
 
 ## 2. Źródło danych (`query.sql` / widok ERP)
 Oczekiwane kolumny z widoku SQL:

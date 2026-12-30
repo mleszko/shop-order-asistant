@@ -19,7 +19,7 @@
 
 ## Uruchomienie próbki
 
-Ustawić lokalnie adres serwera, `DB_NAME`, zgodne `ERP_ALLOWED_DATABASE`, `ERP_WAREHOUSE` oraz konto SELECT-only (`SQL_USER`, `SQL_PASS`). Raport Navireo nie wymaga klucza LLM. Z katalogu projektu:
+Ustawić lokalnie adres serwera, `DB_NAME`, zgodne `ERP_ALLOWED_DATABASE`, `ERP_WAREHOUSE` oraz konto SELECT-only (`SQL_USER`, `SQL_PASS`). Klucz LLM jest opcjonalny: gdy jest ustawiony, do zewnętrznego API trafiają metryki produktów (bez nazw dostawców) w celu przygotowania uzasadnień. Z katalogu projektu:
 
 ```sh
 python main.py --dry-run --preview --save-order-history

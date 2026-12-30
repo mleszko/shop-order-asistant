@@ -22,6 +22,7 @@ except ImportError as exc:
 
 
 Priority = Literal["PILNE", "STANDARD", "WSTRZYMAJ_PROMOCJA", "SPRAWDZ_W_DRODZE", "WSTRZYMAJ"]
+NAVIREO_BATCH_SIZE = 25
 
 POLISH_MONTHS = (
     "",
@@ -583,10 +584,86 @@ def _navireo_decision(record: dict[str, Any]) -> PositionAnalysis:
     )
 
 
+def _with_navireo_rationale(record: dict[str, Any], analysis: Mapping[str, Any]) -> dict[str, Any]:
+    """Keep quantity and priority deterministic; accept only the model's explanations."""
+
+    result = _normalise_analysis(record, _navireo_decision(record))
+    if analysis.get("rationale_short") and analysis.get("rationale_detailed"):
+        result["rationale_short"] = result["rationale"] = analysis["rationale_short"]
+        result["rationale_detailed"] = analysis["rationale_detailed"]
+    return result
+
+
 def _navireo_analyses(
     candidates: list[dict[str, Any]],
+    client: LLMResponder | None,
+    calls: list[dict[str, Any]],
+    notes: list[str],
 ) -> list[dict[str, Any]]:
-    return [_normalise_analysis(row, _navireo_decision(row)) for row in candidates]
+    if client is None:
+        return [_with_navireo_rationale(row, {}) for row in candidates]
+
+    system_prompt = "\n".join(
+        (
+            "Jesteś doradcą zakupowym dla polskiego handlowca. Tylko proponujesz; "
+            "nigdy nie twierdź, że cokolwiek już zamówiono, zmieniono lub zablokowano.",
+            _polish_date_context(),
+            "Ilość do zakupu i priorytet są już wyliczone i nie podlegają zmianie. "
+            "Wyjaśnij je i wskaż, co handlowiec powinien sprawdzić: tempo sprzedaży, sezon, "
+            "marżę z 14 dni, cenę zakupu.",
+            "Nie masz marży rocznej, więc nie wnioskuj o promocjach. Brak daty zamówienia nie oznacza, "
+            "że towar nie został zamówiony.",
+            "Odpowiadaj po polsku prostym językiem, bez skrótów: YoY, p.p., SKU, MOQ.",
+            "rationale_short: jedno zdanie, maksymalnie 15 słów.",
+            "rationale_detailed: od 2 do 4 krótkich zdań.",
+            "Zwróć po jednej analizie dla każdej pozycji. Pole sku to numer pozycji z danych; "
+            "nie powtarzaj go w uzasadnieniach.",
+        )
+    )
+    results: list[dict[str, Any]] = []
+    for start in range(0, len(candidates), NAVIREO_BATCH_SIZE):
+        batch = candidates[start:start + NAVIREO_BATCH_SIZE]
+        # Supplier names and ERP identifiers are deliberately not sent to the external API.
+        prompt_rows = [
+            {
+                "sku": str(number),
+                "nazwa towaru": row.get("product_name", ""),
+                "jednostka": row.get("unit", ""),
+                "zapas": row.get("current_stock", 0),
+                "sprzedaż 14 dni": row.get("sales_14d", 0),
+                "sprzedaż 30 dni": row.get("sales_30d", 0),
+                "sprzedaż rok": row.get("sales_365d", 0),
+                "marża 14 dni procent": row.get("margin_14d_pct", 0),
+                "cena zakupu netto": row.get("last_purchase_price", 0),
+                "czas dostawy dni": row.get("lead_time_days", 0),
+                "czas dostawy założony": bool(row.get("estimated_lead_time")),
+                "data ostatniego zamówienia": row.get("last_zd_date") or "brak danych",
+                "ilość do zakupu": row.get("total_units_qty", 0),
+                "ryzyko braku przed dostawą": float(row.get("shortage_before_delivery", 0)) > 0,
+            }
+            for number, row in enumerate(batch, start=1)
+        ]
+        human_prompt = "Przygotuj uzasadnienia dla pozycji:\n" + "\n".join(
+            json.dumps(row, ensure_ascii=False) for row in prompt_rows
+        )
+        by_number: dict[str, dict[str, Any]] = {}
+        for attempt in range(2):
+            try:
+                output = _invoke_analyst(client, system_prompt, human_prompt, calls)
+            except Exception as exc:
+                if attempt:
+                    notes.append(
+                        f"LLM nie przygotował uzasadnień dla pozycji {start + 1}-{start + len(batch)} "
+                        f"({type(exc).__name__}); użyto opisu standardowego."
+                    )
+                continue
+            by_number = {item.sku: item.model_dump() for item in output.analyses}
+            break
+        results.extend(
+            _with_navireo_rationale(row, by_number.get(str(number), {}))
+            for number, row in enumerate(batch, start=1)
+        )
+    return results
 
 
 def analyst_agent_node(
@@ -596,12 +673,14 @@ def analyst_agent_node(
     candidates = state.get("candidates", [])
 
     llm_calls = list(state.get("llm_calls", []))
-    if any(row.get("navireo") for row in candidates):
-        return {"analyses": _navireo_analyses(candidates), "llm_calls": llm_calls}
-
     if llm_client is None:
         settings = load_settings()
         llm_client = _configured_responder(settings=settings)
+
+    if any(row.get("navireo") for row in candidates):
+        notes = list(state.get("critique_notes", []))
+        analyses = _navireo_analyses(candidates, llm_client, llm_calls, notes)
+        return {"analyses": analyses, "llm_calls": llm_calls, "critique_notes": notes}
 
     if llm_client is not None:
         supplier_summary = state.get("supplier_summary", {})
@@ -739,7 +818,7 @@ def verifier_loop_node(state: OrderGraphState) -> dict[str, Any]:
         if candidate is None:
             continue
         if candidate.get("navireo"):
-            verified.append(_normalise_analysis(candidate, _navireo_decision(candidate)))
+            verified.append(_with_navireo_rationale(candidate, analysis))
             continue
 
         pack_size = max(1, int(candidate.get("pack_size", 1)))
