@@ -1,0 +1,16 @@
+.venv/
+.env
+output/
+data/*.db
+data/run.lock
+raport_*_dane_lokalne.md
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# Local work-time tracking tool
+worklog.csv
+czas_pracy.csv
+raport_[0-9][0-9][0-9][0-9]-[0-9][0-9].md
+scripts/generate_report.py
+.github/instructions/worktime.instructions.md
