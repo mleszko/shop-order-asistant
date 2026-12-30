@@ -83,7 +83,6 @@ def collect_candidates(mock: bool, limit: int) -> tuple[list[dict[str, Any]], di
         inventory,
         safety_multiplier=settings.safety_multiplier,
         order_cycle_days=settings.order_cycle_days,
-        order_grace_days=settings.order_grace_days,
         replenishment_mode=settings.replenishment_mode,
         recently_recommended=(lambda sku: sku == "DYW-001") if mock else None,
     )

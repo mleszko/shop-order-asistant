@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
-from datetime import date
 from typing import Any, Iterable
 
 import pandas as pd
@@ -53,13 +52,10 @@ def evaluate_inventory(
     records: Iterable[dict[str, Any]],
     *,
     safety_multiplier: float = 1.5,
-    order_cycle_days: int = 14,
-    order_grace_days: int = 7,
+    order_cycle_days: int = 7,
     replenishment_mode: ReplenishmentMode = "compare",
-    as_of: date | None = None,
     recently_recommended: Any = None,
 ) -> tuple[list[dict[str, Any]], dict[str, dict[str, float | bool]]]:
-    today = as_of or date.today()
     candidates: list[dict[str, Any]] = []
     frame = records if isinstance(records, pd.DataFrame) else pd.DataFrame(list(records))
 
@@ -76,27 +72,19 @@ def evaluate_inventory(
             continue
 
         max_stock = round(min_stock + velocity * order_cycle_days, 10)
-        check_order = float(record.get("zd_qty_90d", 0)) > 0
-        last_zd = record.get("last_zd_date")
-        overdue = False
-        if check_order and pd.notna(last_zd) and last_zd:
-            age = (today - date.fromisoformat(str(last_zd))).days
-            overdue = age > lead + order_grace_days
-
         pack = int(record["pack_size"])
-        legacy = calculate_pack_quantities(0 if check_order else math.ceil(round(min_stock - stock, 10)), pack)
-        min_max = calculate_pack_quantities(0 if check_order else math.ceil(round(max_stock - stock, 10)), pack)
+        legacy = calculate_pack_quantities(math.ceil(round(min_stock - stock, 10)), pack)
+        min_max = calculate_pack_quantities(math.ceil(round(max_stock - stock, 10)), pack)
         cartons, total_units = min_max if replenishment_mode == "min_max" else legacy
 
         is_recent = False
-        if not record.get("navireo") and not check_order and callable(recently_recommended):
+        if not record.get("navireo") and callable(recently_recommended):
             is_recent = bool(recently_recommended(str(record["sku"])))
 
         record.update(velocities)
         record["planning_velocity"] = velocity
         record["stock_cover_days"] = max(0.0, stock) / velocity if velocity > 0 else None
         record["shortage_before_delivery"] = max(0.0, round(velocity * lead - stock, 10))
-        record["order_overdue"] = overdue
         record["min_stock"] = min_stock
         record["max_stock"] = max_stock
         record["safety_stock_threshold"] = round(min_stock, 2)
@@ -106,8 +94,8 @@ def evaluate_inventory(
         record["min_max_cartons_qty"], record["min_max_total_units_qty"] = min_max
         record["cartons_qty"] = cartons
         record["total_units_qty"] = total_units
-        record["check_order"] = check_order
         record["RECENTLY_RECOMMENDED"] = is_recent
+        record["price_suspicious"] = float(record.get("last_purchase_price", 0)) <= 0.01
         candidates.append(record)
 
     supplier_summary = aggregate_supplier_moq(candidates)

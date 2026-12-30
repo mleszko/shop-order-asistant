@@ -35,7 +35,7 @@ def test_navireo_ten_column_mapping_and_defaults() -> None:
     assert record["product_name"] == "Dywan Navireo"
     assert record["supplier_name"] == "Dostawca SQL"
     assert record["current_stock"] == 5
-    assert record["zd_qty_90d"] == 3
+    assert record["last_zd_date"] == ""
     assert record["sales_14d"] == 20
     assert record["sales_30d"] == 45
     assert record["sales_365d"] == 500
@@ -51,7 +51,7 @@ def test_navireo_ten_column_mapping_and_defaults() -> None:
     assert "pack_size=1" in defaulted
 
 
-def test_later_receipt_is_not_fulfillment_or_permission_to_reorder() -> None:
+def test_historical_zd_is_only_a_date_and_never_blocks_replenishment() -> None:
     rows = [
         {"SKU": str(product), "TowarId": product, "Sprzedaż 30 dni": 60, "Stan obecny": 1,
          "Ostatnia cena zakupu netto": 10, "Dostawca": "Test"}
@@ -68,13 +68,12 @@ def test_later_receipt_is_not_fulfillment_or_permission_to_reorder() -> None:
     ]
     inventory, _ = ERPRepository.map_navireo_rows(rows, lines)
     candidates, totals = evaluate_inventory(inventory, recently_recommended=lambda _: True)
-    assert candidates[0]["zd_qty_90d"] == 5.5
     assert candidates[0]["last_zd_date"] == "2026-12-07"
-    assert candidates[0]["later_pz_date"] == "2026-12-09"
-    assert not candidates[1]["later_pz_date"]
-    assert [r["total_units_qty"] for r in candidates] == [0, 0, 20]
+    assert candidates[1]["last_zd_date"] == "2026-12-07"
+    assert candidates[2]["last_zd_date"] == ""
+    assert [r["total_units_qty"] for r in candidates] == [20, 20, 20]
     assert not any(r["RECENTLY_RECOMMENDED"] for r in candidates)
-    assert totals["Test"]["order_value"] == 200
+    assert totals["Test"]["order_value"] == 600
 
 
 @pytest.mark.parametrize("filename", ["query.sql", "orders.sql"])

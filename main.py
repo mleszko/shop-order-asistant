@@ -26,6 +26,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--save-order-history", action="store_true", help="Save ZD/PZ locally, even in a dry run")
     parser.add_argument("--preview", action="store_true", help="Local sample with and without prior orders")
     parser.add_argument("--force", action="store_true", help="Override duplicate-send protection")
+    parser.add_argument("--warehouse", help="Warehouse/store symbol (defaults to ERP_WAREHOUSE)")
+    parser.add_argument("--supplier", help="Restrict the report to one exact supplier name")
     parser.add_argument("--model", help="Override the configured OpenRouter model")
     parser.add_argument(
         "--reasoning-effort",
@@ -36,7 +38,7 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def select_preview(candidates: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
-    """Include both kinds of order review without changing the full report selection."""
+    """Select a bounded preview without treating historical orders as open quantities."""
     eligible = [
         r for r in candidates
         if r["sales_14d"] > 0 and r["sales_30d"] > 0 and r["current_stock"] >= 0
@@ -44,14 +46,7 @@ def select_preview(candidates: list[dict[str, Any]], limit: int) -> list[dict[st
         and r["unit"].strip(". ").casefold() == "szt"
     ]
     eligible.sort(key=lambda r: (r["sales_14d"], r["sales_30d"]), reverse=True)
-    size = min(limit, 100)
-    per_review_group = size // 10
-    sample = [r for r in eligible if not r["check_order"]][:size - 2 * per_review_group]
-    for later_receipt in (False, True):
-        review = [r for r in eligible if r["check_order"] and bool(r["later_pz_date"]) == later_receipt]
-        review.sort(key=lambda r: r["last_zd_date"], reverse=True)
-        sample.extend(review[:per_review_group])
-    return sample
+    return eligible[: min(limit, 100)]
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -62,9 +57,10 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.preview and (args.mock or not args.dry_run):
         parser.error("--preview wymaga --dry-run i odczytu ERP")
     settings = load_settings()
-    if args.preview and not settings.llm_api_key:
-        parser.error("--preview wymaga klucza OpenRouter")
-
+    warehouse = args.warehouse.strip() if args.warehouse else settings.erp_warehouse
+    if not args.mock and not warehouse:
+        parser.error("Podaj --warehouse albo skonfiguruj ERP_WAREHOUSE")
+    report_warehouse = warehouse or "mock"
     lock = RunLock(Path("data/run.lock"))
 
     try:
@@ -85,18 +81,25 @@ def main(argv: Sequence[str] | None = None) -> int:
                     mock=args.mock,
                     connection_string=settings.erp_connection_string,
                     allowed_database=settings.erp_allowed_database,
-                    warehouse=settings.erp_warehouse,
                     connection_timeout=settings.sql_connection_timeout,
                     query_timeout=settings.sql_query_timeout,
+                    warehouse=warehouse,
                 )
                 inventory = repository.fetch_inventory()
+                if args.supplier:
+                    selected_supplier = args.supplier.strip().casefold()
+                    inventory = [
+                        row for row in inventory
+                        if str(row.get("supplier_name", "")).strip().casefold() == selected_supplier
+                    ]
+                    if not inventory:
+                        raise ValueError("Brak towarów dla wskazanego dostawcy")
                 if args.save_order_history:
                     save_order_history(Path("data/orders.db"), repository.order_lines)
                 candidates, _ = evaluate_inventory(
                     inventory,
                     safety_multiplier=settings.safety_multiplier,
                     order_cycle_days=settings.order_cycle_days,
-                    order_grace_days=settings.order_grace_days,
                     replenishment_mode=settings.replenishment_mode,
                     recently_recommended=state_db.is_recently_recommended if args.mock else None,
                 )
@@ -123,12 +126,14 @@ def main(argv: Sequence[str] | None = None) -> int:
                     adjusted_summary,
                     output_dir=output_dir,
                     preview=preview,
+                    warehouse=report_warehouse,
                 )
                 xlsx_path = generate_excel_report(
                     report_rows,
                     adjusted_summary,
                     output_dir=output_dir,
                     preview=preview,
+                    warehouse=report_warehouse,
                 )
 
                 if not args.dry_run:
@@ -155,6 +160,8 @@ def main(argv: Sequence[str] | None = None) -> int:
                         "mode": "mock" if args.mock else "erp",
                         "dry_run": args.dry_run,
                         "force": args.force,
+                        "warehouse": report_warehouse,
+                        "supplier_filter": args.supplier,
                         "inventory_records": len(inventory),
                         "candidates": candidates,
                         "supplier_summary": adjusted_summary,

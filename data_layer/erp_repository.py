@@ -30,29 +30,17 @@ def _read_select(path: Path) -> str:
 
 
 def order_evidence(lines: Iterable[OrderLine]) -> dict[int, dict[str, Any]]:
-    """A later receipt is not proof that it settles an order."""
-    latest_receipts: dict[tuple[int, int, int], date] = {}
-    orders: dict[int, list[OrderLine]] = {}
+    """Return the most recent observed order date without inferring open quantities."""
+    latest_orders: dict[int, date] = {}
     for line in lines:
         if line.kind == "ZD":
-            orders.setdefault(line.product_id, []).append(line)
-        elif line.kind == "PZ" and line.supplier_id:
-            key = (line.warehouse_id, line.product_id, line.supplier_id)
-            latest_receipts[key] = max(latest_receipts.get(key, date.min), line.issued_on)
-
-    result: dict[int, dict[str, Any]] = {}
-    for product_id, purchases in orders.items():
-        latest = max(line.issued_on for line in purchases)
-        receipt = max((
-            latest_receipts.get((line.warehouse_id, product_id, line.supplier_id), date.min)
-            for line in purchases if line.issued_on == latest and line.supplier_id
-        ), default=date.min)
-        result[product_id] = {
-            "zd_qty_90d": float(sum(line.qty for line in purchases)),
-            "last_zd_date": latest.isoformat(),
-            "later_pz_date": receipt.isoformat() if receipt > latest else "",
-        }
-    return result
+            latest_orders[line.product_id] = max(
+                latest_orders.get(line.product_id, date.min), line.issued_on
+            )
+    return {
+        product_id: {"last_zd_date": order_date.isoformat()}
+        for product_id, order_date in latest_orders.items()
+    }
 
 
 @contextmanager
@@ -216,7 +204,7 @@ class ERPRepository:
     ) -> tuple[list[dict[str, Any]], list[str]]:
         """Map Navireo inventory and the current warehouse order history.
 
-        Missing operational fields receive documented defaults: pack_size=1,
+        Missing operational fields receive defaults: pack_size=1,
         supplier_min_order_value=0, lead_time_days=7, and no artificial margin data.
         """
 
@@ -241,9 +229,7 @@ class ERPRepository:
             record = {
                 "navireo": True,
                 "unit": str(value(row, "Jednostka", "j.m.")),
-                "zd_qty_90d": float(order.get("zd_qty_90d", value(row, "Ilość zamówiona (ZD)"))),
                 "last_zd_date": order.get("last_zd_date", ""),
-                "later_pz_date": order.get("later_pz_date", ""),
                 "sku": str(value(row, "SKU", "")),
                 "product_name": str(value(row, "Nazwa", "")),
                 "category": "caloroczny",
@@ -261,6 +247,7 @@ class ERPRepository:
                 "pack_size": 1,
                 "lead_time_days": lead_days if lead_days > 0 else 7,
                 "estimated_lead_time": lead_days <= 0,
+                "lead_time_source": "założony" if lead_days <= 0 else "potwierdzony z ERP",
                 "supplier_min_order_value": 0.0,
             }
             records.append(record)

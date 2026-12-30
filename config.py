@@ -34,8 +34,7 @@ class Settings(BaseModel):
     sql_query_timeout: int = Field(default=60, ge=1)
     max_llm_candidates: int = Field(default=100, ge=1)
     safety_multiplier: float = Field(default=1.5, gt=0, allow_inf_nan=False)
-    order_cycle_days: int = Field(default=14, ge=0)
-    order_grace_days: int = Field(default=7, ge=0)
+    order_cycle_days: int = Field(default=7, ge=0)
     replenishment_mode: ReplenishmentMode = "compare"
     sql_encrypt: bool = True
     sql_trust_server_certificate: bool = False
@@ -123,8 +122,7 @@ def load_settings() -> Settings:
         sql_query_timeout=int(os.getenv("SQL_QUERY_TIMEOUT", "60")),
         max_llm_candidates=int(os.getenv("MAX_LLM_CANDIDATES", "100")),
         safety_multiplier=float(os.getenv("SAFETY_MULTIPLIER", "1.5")),
-        order_cycle_days=int(os.getenv("ORDER_CYCLE_DAYS", "14")),
-        order_grace_days=int(os.getenv("ORDER_GRACE_DAYS", "7")),
+        order_cycle_days=int(os.getenv("ORDER_CYCLE_DAYS", "7")),
         replenishment_mode=replenishment_mode,
         sql_encrypt=os.getenv("SQL_ENCRYPT", "yes").strip().lower() == "yes",
         sql_trust_server_certificate=os.getenv("SQL_TRUST_SERVER_CERTIFICATE", "no").strip().lower() == "yes",

@@ -72,11 +72,33 @@ def test_html_report_is_offline_and_contains_controls(tmp_path: Path) -> None:
     assert "RECENTLY_RECOMMENDED" not in content
     assert "details[open] { display: none" in content
     assert "class=\"include-item\"" in content
-    assert "class=\"cartons\"" in content
+    assert "class=\"quantity cartons\"" in content
+    assert 'id="supplier-filter"' in content
+    assert 'id="search-filter"' in content
+    assert 'id="only-order"' in content
+    assert "czeka na weryfikację w Navireo" in content
+    assert "supplierCounts" in content
+    assert "Tylko do zamówienia" in content
     assert "window.print()" in content
     assert "http://" not in content
     assert "https://" not in content
     assert len(rows) == 1
+
+
+def test_suspicious_purchase_price_is_visible_in_row_and_basket_notice(tmp_path: Path) -> None:
+    candidate = dict(
+        sample_candidate(),
+        last_purchase_price=0.01,
+        price_suspicious=True,
+    )
+    path, _ = generate_html_report(
+        [candidate], [], {}, tmp_path, date(2026, 12, 16), warehouse="test-store",
+    )
+    content = path.read_text(encoding="utf-8")
+    assert "Podejrzana cena / możliwy gratis" in content
+    assert 'data-price-suspicious="1"' in content
+    assert "Niepewna cena zakupu / możliwy gratis" in content
+    assert 'id="price-warning"' in content
 
 
 def test_zero_carton_items_are_collapsed_below_supplier_table(tmp_path: Path) -> None:
@@ -138,27 +160,30 @@ def test_excel_report_has_summary_and_supplier_sheets(tmp_path: Path) -> None:
     assert workbook["Zbiorczy"]["M2"].value == "Proponuję uzupełnić zamówienie."
 
 
-def test_order_review_is_separate_and_zero_in_both_live_reports(tmp_path: Path) -> None:
-    row = dict(sample_candidate(), navireo=True, unit="szt.", check_order=True,
-               zd_qty_90d=9, last_zd_date="2026-12-10", later_pz_date="2026-12-20",
+def test_last_zd_date_is_informational_and_warehouse_is_in_report_name(tmp_path: Path) -> None:
+    row = dict(sample_candidate(), navireo=True, unit="szt.",
+               zd_qty_90d=9, last_zd_date="2026-12-10",
                estimated_lead_time=True, lead_time_days=7, pack_size=1)
     html_path, rows = generate_html_report(
-        [row], [{"sku": row["sku"], "adjusted_cartons_qty": 11}], {}, tmp_path, preview=True,
+        [row], [{"sku": row["sku"], "adjusted_cartons_qty": 0, "priority": "WSTRZYMAJ"}],
+        {}, tmp_path, date(2026, 12, 16), preview=True, warehouse="store-west",
     )
     html = html_path.read_text(encoding="utf-8")
-    assert "Sprawdź wcześniejsze zamówienia (1)" in html
-    assert '<section id="urgent">' in html
-    assert '<details class="group" id="review">' not in html
-    assert "Późniejsze PZ: 2026-12-20" in html
-    assert 'value="0" disabled' in html and 'data-review="1"' in html
-    assert "Już proponowane" not in html and "0% r/r" not in html
+    assert html_path.name == "zamowienie_store-west_2026-12-16.html"
+    assert "Dane dotyczą wyłącznie magazynu: store-west" in html
+    assert "Data ostatniego ZD" in html and "2026-12-10" in html
+    assert "ERP obejmuje tylko część zamówień" in html
+    assert "brak ZD nie oznacza braku zamówienia" in html
+    assert "Późniejsze PZ" not in html and "Suma ZD" not in html
+    assert 'value="18"' in html
+    assert "1 szt./kart." not in html and "Minimum u dostawcy" not in html
     workbook = load_workbook(generate_excel_report(rows, {}, tmp_path, preview=True))
     cells = list(workbook.worksheets[0].values)
     item = dict(zip(cells[0], cells[1]))
-    assert item["Ilość do zakupu"] == 0
-    assert item["Wartość netto"] == 0
-    assert item["Suma ZD (90 dni)"] == 9
-    assert item["Ostatnie ZD"] == "2026-12-10"
+    assert item["Ilość do zakupu"] == 18
+    assert item["Wartość netto"] == 1800
+    assert item["Data ostatniego ZD"] == "2026-12-10"
+    assert "Suma ZD (90 dni)" not in item
 
 
 def test_planning_coverage_and_review_are_visible_even_for_zero_quantities(tmp_path: Path) -> None:
@@ -170,21 +195,22 @@ def test_planning_coverage_and_review_are_visible_even_for_zero_quantities(tmp_p
         dict(base, sku="HOLD"),
         dict(base, sku="REVIEW", current_stock=16, zd_qty_90d=100, last_zd_date="2026-12-01"),
     ]
-    candidates, summary = evaluate_inventory(records, as_of=date(2026, 12, 29))
+    candidates, summary = evaluate_inventory(records)
     hold = candidates[1]
     assert hold["planning_velocity"] == 2 and hold["stock_cover_days"] == 5
     assert hold["shortage_before_delivery"] == 4
     path, _ = generate_html_report(candidates, [{"sku": "HOLD", "adjusted_cartons_qty": 0}], summary, tmp_path)
     html = path.read_text(encoding="utf-8")
     urgent, regular = html.split('<section id="buy">')
-    assert 'Pilne: ryzyko braku / sprawdź wcześniejsze ZD (2)' in urgent
+    assert 'Pilne: ryzyko braku (1)' in urgent
     assert 'class="stock-days below-lead">5 dni' in urgent
-    assert 'Może zabraknąć: 4 szt.' in urgent and "Minął termin kontroli ZD" in urgent
-    assert 'data-sku="HOLD"' in urgent and 'data-sku="REVIEW"' in urgent
+    assert 'Może zabraknąć: 4 szt.' in urgent
+    assert 'data-sku="HOLD"' in urgent and 'data-sku="REVIEW"' in regular
     assert '<details class="group"' not in urgent and html.count('class="item-row"') == 3
     assert 'Marża roczna: brak danych' in html
-    assert 'Obecny vs Min–Max 14 dni' in html
-    assert 'data-sku="BUY"' in regular and 'data-min-max-units="32"' in regular
+    assert 'Obecny vs Min–Max D7' in html
+    assert 'class="stock-days stock-ok">9 dni' in regular
+    assert 'data-sku="BUY"' in regular and 'data-min-max-units="18"' in regular
 
 
 def test_mock_dry_run_generates_both_files_without_persistent_state(tmp_path: Path, monkeypatch) -> None:
@@ -211,7 +237,29 @@ def test_cli_uses_configured_cycle_only_for_the_min_max_basket(tmp_path: Path, m
         monkeypatch.setenv("REPLENISHMENT_MODE", mode)
         assert main(["--mock", "--dry-run"]) == 0
         html = next((tmp_path / "output").glob("*.html")).read_text(encoding="utf-8")
-        assert ("Obecny vs Min–Max 30 dni" in html) == (mode == "compare")
+        assert ("Obecny vs Min–Max D30" in html) == (mode == "compare")
         workbook = load_workbook(next((tmp_path / "output").glob("*.xlsx")), read_only=True)
         assert next(row[6] for row in workbook.active.values if row[1] == "DYW-001") == expected
         workbook.close()
+
+
+def test_cli_filters_supplier_and_uses_selected_warehouse_for_both_reports(
+    tmp_path: Path, monkeypatch, capsys,
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+    monkeypatch.delenv("OPENROUTER_API_KEY", raising=False)
+
+    assert main([
+        "--mock", "--dry-run", "--warehouse", "shop-north", "--supplier", "Dywany EuroMax",
+    ]) == 0
+
+    html_path = next((tmp_path / "output").glob("*.html"))
+    xlsx_path = next((tmp_path / "output").glob("*.xlsx"))
+    html = html_path.read_text(encoding="utf-8")
+    assert html_path.name.startswith("zamowienie_shop-north_")
+    assert xlsx_path.name.startswith("zamowienie_shop-north_")
+    assert "Dane dotyczą wyłącznie magazynu: shop-north" in html
+    assert "Dywany EuroMax" in html
+    assert "Ogród &amp; Taras" not in html
+    assert '"supplier_filter": "Dywany EuroMax"' in capsys.readouterr().out

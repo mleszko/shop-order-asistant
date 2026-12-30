@@ -3,6 +3,7 @@ from __future__ import annotations
 import html
 import json
 import math
+import re
 from datetime import date
 from pathlib import Path
 from typing import Any, Iterable
@@ -18,8 +19,6 @@ PRIORITY_PRESENTATION = {
 
 
 def priority_label(row: dict[str, Any]) -> str:
-    if row.get("check_order"):
-        return "Sprawdź zamówienie"
     return PRIORITY_PRESENTATION.get(str(row.get("priority")), ("Sprawdź pozycję", "standard"))[0]
 
 
@@ -35,9 +34,24 @@ def build_report_rows(
         row = dict(candidate)
         analysis = analyses_by_sku.get(str(candidate["sku"]), {})
         pack_size = max(1, int(candidate.get("pack_size", 1)))
-        cartons = max(0, int(analysis.get("adjusted_cartons_qty", candidate["cartons_qty"])))
-        if candidate.get("check_order"):
-            cartons = 0
+        live = bool(candidate.get("navireo"))
+        cartons = (
+            max(0, int(candidate.get("cartons_qty", 0)))
+            if live
+            else max(0, int(analysis.get("adjusted_cartons_qty", candidate["cartons_qty"])))
+        )
+        units = (
+            max(0, int(candidate.get("total_units_qty", cartons * pack_size)))
+            if live
+            else cartons * pack_size
+        )
+        priority = (
+            "PILNE"
+            if live and candidate.get("shortage_before_delivery", 0) > 0
+            else "STANDARD"
+            if live
+            else analysis.get("priority", "STANDARD")
+        )
         rationale_short = str(
             analysis.get(
                 "rationale_short",
@@ -47,8 +61,8 @@ def build_report_rows(
         row.update(
             {
                 "adjusted_cartons_qty": cartons,
-                "adjusted_units_qty": cartons * pack_size,
-                "priority": analysis.get("priority", "STANDARD"),
+                "adjusted_units_qty": units,
+                "priority": priority,
                 "rationale_short": rationale_short,
                 "rationale_detailed": analysis.get(
                     "rationale_detailed",
@@ -98,7 +112,7 @@ def _render_table(rows: list[dict[str, Any]]) -> str:
         '<div class="table-wrap"><table><thead><tr>',
         '<th class="checkbox-col">Uwzględnij</th>',
         "<th>Towar</th><th>Stan</th><th>Sprzedaż</th>",
-        ("<th>Zapas na dni</th><th>Zamówienia • 90 dni</th><th>Ilość do zakupu</th>"
+        ("<th>Zapas na dni</th><th>Data ostatniego ZD</th><th>Ilość do zakupu (szt.)</th>"
          if live else "<th>Marża (14 dni / rok)</th><th>Zapas na dni</th><th>W drodze</th>"
          "<th>Opakowanie</th><th>Kartony</th><th>Sztuki</th>"),
         "<th>Wartość netto</th>",
@@ -128,25 +142,15 @@ def _render_table(rows: list[dict[str, Any]]) -> str:
             if recent
             else "Brak danych"
         )
-        check_order = bool(row.get("check_order"))
         if live:
-            transit = "Brak ZD"
-            if check_order:
-                receipt = html.escape(str(row["later_pz_date"]))
-                transit = (
-                    f'<strong>{row["zd_qty_90d"]:g} {unit}</strong> na ZD<br>'
-                    f'Ostatnie: {html.escape(str(row["last_zd_date"] or "brak daty"))}<br>'
-                    + (f"Późniejsze PZ: {receipt}" if receipt else "Brak późniejszego PZ")
-                )
-        if row.get("order_overdue"):
-            transit += '<br><strong class="below-lead">Minął termin kontroli ZD</strong>'
+            transit = html.escape(str(row.get("last_zd_date") or "Brak danych"))
         _, priority_class = PRIORITY_PRESENTATION.get(
             str(row.get("priority")),
             ("Sprawdź pozycję", "standard"),
         )
-        checked = "checked" if cartons > 0 else ""
-        disabled = "disabled" if check_order else ""
-        input_label = "Ilość do zakupu" if live else "Liczba kartonów"
+        quantity = int(row["adjusted_units_qty"]) if live else cartons
+        checked = "checked" if quantity > 0 else ""
+        input_label = "Ilość do zakupu (szt.)" if live else "Liczba kartonów"
         reason_short = html.escape(str(row["rationale_short"]))
         reason_detailed = html.escape(str(row["rationale_detailed"]))
         recent_badge = (
@@ -155,15 +159,26 @@ def _render_table(rows: list[dict[str, Any]]) -> str:
             else ""
         )
 
+        suspicious_price = bool(row.get("price_suspicious", float(row.get("last_purchase_price", 0)) <= 0.01))
+        price_warning = (
+            '<br><strong class="suspicious-price">Podejrzana cena / możliwy gratis</strong>'
+            if suspicious_price
+            else ""
+        )
+        lead_source = (
+            "Założony" if row.get("estimated_lead_time") else "Potwierdzony z ERP"
+        ) if live else ("Założenie" if row.get("estimated_lead_time") else "Dostawa")
         blocks.extend(
             (
-                f'<tr class="item-row" data-sku="{sku}" data-supplier="{supplier}" '
+                f'<tr class="item-row" data-sku="{sku}" data-name="{html.escape(str(row.get("product_name", "")), quote=True)}" '
+                f'data-supplier="{supplier}" '
                 f'data-pack="{pack_size}" data-price="{float(row.get("last_purchase_price", 0))}" '
                 f'data-min-max-units="{int(row.get("min_max_total_units_qty", 0))}" '
-                f'data-review="{int(check_order)}">',
-                f'<td class="checkbox-col"><input class="include-item" type="checkbox" {checked} {disabled} '
+                f'data-price-suspicious="{int(suspicious_price)}">',
+                f'<td class="checkbox-col"><input class="include-item" type="checkbox" {checked} '
                 f'aria-label="Uwzględnij {sku}"></td>',
-                f'<td><strong>{sku}</strong><br>{html.escape(str(row.get("product_name", "")))}{recent_badge}</td>',
+                f'<td><strong>{sku}</strong><br>{html.escape(str(row.get("product_name", "")))}'
+                f'{recent_badge}{price_warning}</td>',
                 f"<td>{stock:g} {unit}</td>",
                 f"<td>{html.escape(_sales_summary(row))}</td>",
                 "" if live else (
@@ -171,12 +186,12 @@ def _render_table(rows: list[dict[str, Any]]) -> str:
                     f'{annual_text}</td>'
                 ),
                 f'<td class="stock-days {stock_class}">{stock_text}<br>'
-                f'<small>{"Założenie" if row.get("estimated_lead_time") else "Dostawa"}: {lead_time} dni</small>{risk}</td>',
+                f'<small>{lead_source}: {lead_time} dni</small>{risk}</td>',
                 f"<td>{transit}</td>",
                 "" if live else f"<td>{pack_size} szt./kart.</td>",
-                f'<td><input class="cartons" type="number" min="0" step="1" '
-                f'value="{cartons}" {disabled} aria-label="{input_label} dla {sku}">'
-                f'<span class="print-value">{cartons}</span>{" " + unit if live else ""}</td>',
+                f'<td><input class="quantity{" cartons" if not live else ""}" type="number" min="0" step="1" '
+                f'value="{quantity}" aria-label="{input_label} dla {sku}">'
+                f'<span class="print-value">{quantity}</span>{" " + unit if live else ""}</td>',
                 "" if live else '<td class="units"></td>',
                 '<td class="line-value"></td>',
                 f'<td><span class="badge suggestion-{priority_class}">'
@@ -192,6 +207,11 @@ def _render_table(rows: list[dict[str, Any]]) -> str:
     return "".join(blocks)
 
 
+def _warehouse_file_token(warehouse: str) -> str:
+    token = re.sub(r"[^A-Za-z0-9._-]+", "-", warehouse.strip()).strip(".-_")
+    return token[:48] or "warehouse"
+
+
 def generate_html_report(
     candidates: Iterable[dict[str, Any]],
     analyses: Iterable[dict[str, Any]],
@@ -200,6 +220,7 @@ def generate_html_report(
     report_date: date | None = None,
     *,
     preview: bool = False,
+    warehouse: str = "",
 ) -> tuple[Path, list[dict[str, Any]]]:
     """Generate a single-file Polish report without external assets."""
 
@@ -208,21 +229,20 @@ def generate_html_report(
     live = any(row.get("navireo") for row in rows)
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
-    file_path = output_path / f"zamowienie_{report_date.isoformat()}.html"
+    file_token = f"_{_warehouse_file_token(warehouse)}" if warehouse else ""
+    file_path = output_path / f"zamowienie{file_token}_{report_date.isoformat()}.html"
 
     urgent: list[dict[str, Any]] = []
     regular: list[dict[str, Any]] = []
     wait: list[dict[str, Any]] = []
     for row in rows:
-        if row.get("check_order") or row.get("order_overdue") or row.get("shortage_before_delivery", 0) > 0:
+        if row.get("shortage_before_delivery", 0) > 0:
             urgent.append(row)
-        elif live and not row["adjusted_units_qty"]:
-            wait.append(row)
         else:
             regular.append(row)
 
     groups = [
-        ("urgent", "Pilne: ryzyko braku / sprawdź wcześniejsze ZD", urgent),
+        ("urgent", "Pilne: ryzyko braku", urgent),
         ("buy", "Pozostałe do zakupu" if urgent else "Do zakupu", regular),
         ("wait", "Propozycja: poczekaj", wait),
     ]
@@ -235,17 +255,9 @@ def generate_html_report(
             supplier_blocks.append(f'<details class="group" id="wait"><summary>{heading}</summary>')
         else:
             supplier_blocks.append(f'<section id="{section_id}"><h2>{heading}</h2>')
-        review_count = sum(bool(row.get("check_order")) for row in items)
-        if review_count:
-            supplier_blocks.append(
-                f"<p><strong>Sprawdź wcześniejsze zamówienia ({review_count})</strong>. "
-                "Pokazujemy sumę zamówień z 90 dni, nie ilość w drodze. "
-                "Późniejsze przyjęcie (PZ) nie potwierdza realizacji konkretnego zamówienia (ZD). "
-                "Pozycje z ZD nie trafiają do koszyka ani do CSV.</p>"
-            )
         for supplier in sorted({str(row["supplier_name"]) for row in items}):
             part = [row for row in items if row["supplier_name"] == supplier]
-            part.sort(key=lambda r: (not r.get("order_overdue"), r["priority"] != "PILNE"))
+            part.sort(key=lambda r: r["priority"] != "PILNE")
             supplier_blocks.append(
                 f'<section class="supplier" data-supplier="{html.escape(supplier, quote=True)}">'
                 f'<h3>{html.escape(supplier)} <span class="subtotal"></span></h3>'
@@ -281,18 +293,17 @@ def generate_html_report(
     )
     if live:
         warning = (
-            "Pozycje z zamówieniem do dostawcy z ostatnich 90 dni wymagają sprawdzenia. "
-            "Brak ZD nie wyklucza zamówienia poza systemem. "
-            "Ilości w jednostkach magazynowych, bez potwierdzonych opakowań i minimów. "
-            "Przy braku terminu przyjmujemy 7 dni dostawy."
+            "ERP obejmuje tylko część zamówień — brak ZD nie oznacza braku zamówienia, "
+            "a obecność ZD nie oznacza towaru w drodze. "
+            "Opakowania i minima logistyczne pracownik weryfikuje samodzielnie."
         )
         if any(row.get("margin_365d_pct") is None for row in rows):
-            warning += " Marża roczna: brak danych do wykrywania promocji."
+            warning += " Marża roczna: brak danych; nie wykrywamy promocji."
     comparison = ""
     if rows and rows[0].get("replenishment_mode") == "compare":
         cycle = int(rows[0]["order_cycle_days"])
         comparison = (
-            f'<div class="summary-card"><strong>Obecny vs Min–Max {cycle} dni</strong> '
+            f'<div class="summary-card"><strong>Obecny vs Min–Max D{cycle}</strong> '
             '<span id="basket-comparison"></span> · te same zaznaczone pozycje</div>'
         )
     title = "Propozycje zamówień"
@@ -308,12 +319,23 @@ def generate_html_report(
         for row in rows
     ]
     rows_json = json.dumps(report_data, ensure_ascii=False).replace("</", "<\\/")
+    warehouse_notice = (
+        f'<p class="warehouse-notice">Dane dotyczą wyłącznie magazynu: '
+        f'{html.escape(warehouse)}</p>'
+        if warehouse
+        else ""
+    )
 
     css = r"""
 * { box-sizing: border-box; }
 body { font-family: Arial, sans-serif; margin: 22px; color: #17212b; background: #fff; }
 h1 { margin: 0; font-size: 23px; } h2 { margin: 0 0 12px; font-size: 18px; }
 .toolbar { display: flex; gap: 8px; position: sticky; top: 0; background: white; padding: 12px 0; z-index: 2; }
+.filters { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; padding: 10px; background: #f4f6f8; border: 1px solid #cbd2d9; }
+.filters label { display: grid; gap: 4px; font-size: 12px; font-weight: bold; }
+.filters input, .filters select { min-height: 34px; padding: 5px; border: 1px solid #8793a0; background: white; color: #17212b; }
+.filters .check-filter { display: flex; align-items: center; min-height: 34px; }
+.warehouse-notice { font-weight: bold; color: #153852; }
 button { border: 1px solid #697586; background: #f5f7fa; border-radius: 4px; padding: 8px 12px; cursor: pointer; color: #17212b; }
 .summary { display: grid; grid-template-columns: repeat(3, minmax(150px, 1fr)); gap: 10px; margin: 16px 0; }
 .summary-card { border: 1px solid #aeb8c2; padding: 10px; background: #f7f9fb; }
@@ -325,7 +347,10 @@ th { background: #e9edf2; color: #17212b; font-size: 11px; }
 td { font-size: 11px; } tr:nth-child(even) { background: #f8fafb; }
 th:nth-child(1), td:nth-child(1) { width: 64px; } th:nth-child(2), td:nth-child(2) { width: 155px; }
 th:nth-child(4), td:nth-child(4) { width: 150px; } th:nth-child(13), td:nth-child(13) { width: 220px; }
-.cartons { width: 62px; } .progress { height: 9px; background: #e2e6ea; overflow: hidden; }
+.cartons, .quantity { width: 70px; padding: 4px; } .progress { height: 9px; background: #e2e6ea; overflow: hidden; }
+.suspicious-price, .price-warning { color: #8a3500; background: #fff0dc; font-size: 11px; }
+.suspicious-price { display: inline-block; margin-top: 5px; padding: 3px; border: 1px solid #b66a24; }
+.price-warning { margin-top: 8px; padding: 8px; border-left: 4px solid #b66a24; }
 .progress-bar { height: 100%; width: 0; background: #32704b; }
 .minimum { margin: 8px 0 12px; } .minimum-heading { display: flex; justify-content: space-between; margin-bottom: 5px; }
 .minimum-values { margin-top: 5px; font-size: 12px; }
@@ -362,19 +387,19 @@ th:nth-child(4), td:nth-child(4) { width: 150px; } th:nth-child(13), td:nth-chil
 .live th:nth-child(6), .live td:nth-child(6) { width: 12%; }
 .live th:last-child, .live td:last-child { width: 19%; }
 .live .reason-details { font-size: 12px; } .live .reason-details summary { color: #215878; }
-.live .cartons { width: 52px; padding: 4px; }
+.live .quantity { width: 76px; padding: 4px; }
 .live .toolbar { flex-wrap: wrap; }
 .live .group, #urgent, #buy { scroll-margin-top: 100px; }
 @media (max-width: 900px) { body { margin: 10px; } .summary { grid-template-columns: 1fr; } }
 @media print {
   @page { size: A4 landscape; margin: 8mm; }
-  body { margin: 0; font-size: 8px; } .toolbar, .checkbox-col { display: none !important; }
+  body { margin: 0; font-size: 8px; } .toolbar, .filters, .checkbox-col { display: none !important; }
   details, details[open] { display: none !important; } tr.disabled-row { display: none !important; }
   .live #wait[open] { display: block !important; }
   .live #wait > summary, .live .supplier:not(:has(tr.item-row:not(.disabled-row))) { display: none; }
   #urgent .supplier { display: block; }
   #urgent tr[data-review="1"] { display: table-row !important; }
-  input.cartons { display: none; } .print-value { display: inline; }
+  input.quantity { display: none; } .print-value { display: inline; }
   .supplier { break-inside: avoid; margin-top: 8px; padding: 7px; }
   table, .live table { min-width: 0; } th, td, .live td { padding: 3px; font-size: 7px; }
   .live { padding: 0; margin: 0; }
@@ -385,38 +410,77 @@ th:nth-child(4), td:nth-child(4) { width: 150px; } th:nth-child(13), td:nth-chil
 const reportRows = JSON.parse(document.getElementById('report-rows').textContent);
 const live = document.body.classList.contains('live');
 function money(value) { return (value || 0).toLocaleString('pl-PL', { style: 'currency', currency: 'PLN' }); }
+const supplierSelect = document.getElementById('supplier-filter');
+const supplierCounts = new Map();
+document.querySelectorAll('.item-row').forEach(row => {
+  supplierCounts.set(row.dataset.supplier, (supplierCounts.get(row.dataset.supplier) || 0) + 1);
+});
+for (const [supplier, count] of [...supplierCounts].sort(([a], [b]) => a.localeCompare(b, 'pl'))) {
+  const option = document.createElement('option');
+  option.value = supplier;
+  option.textContent = `${supplier} (${count})`;
+  supplierSelect.append(option);
+}
+function quantityUnits(row) {
+  const quantity = Math.max(0, Number(row.querySelector('.quantity').value || 0));
+  return live ? quantity : quantity * Number(row.dataset.pack);
+}
+function applyFilters() {
+  const supplier = supplierSelect.value;
+  const search = document.getElementById('search-filter').value.trim().toLocaleLowerCase('pl-PL');
+  const onlyOrder = document.getElementById('only-order').checked;
+  document.querySelectorAll('.item-row').forEach(row => {
+    const matchesSupplier = !supplier || row.dataset.supplier === supplier;
+    const matchesText = !search || (row.dataset.sku + ' ' + row.dataset.name)
+      .toLocaleLowerCase('pl-PL').includes(search);
+    const matchesQuantity = !onlyOrder || quantityUnits(row) > 0;
+    row.hidden = !(matchesSupplier && matchesText && matchesQuantity);
+  });
+  document.querySelectorAll('.supplier').forEach(section => {
+    section.hidden = !section.querySelector('.item-row:not([hidden])');
+  });
+  document.querySelectorAll('#urgent, #buy, #wait').forEach(section => {
+    section.hidden = !section.querySelector('.item-row:not([hidden])');
+  });
+  recalculate();
+}
 function recalculate() {
   let grandTotal = 0;
-  let minMaxTotal = 0;
+  let d7Total = 0;
+  let orderUnits = 0;
+  let d7Units = 0;
   let selected = 0;
+  let uncertainPrices = 0;
   const supplierTotals = new Map();
   document.querySelectorAll('.supplier').forEach(section => {
     const supplier = section.dataset.supplier;
     let supplierTotal = 0;
     section.querySelectorAll('.item-row').forEach(row => {
       const checkbox = row.querySelector('.include-item');
-      const cartonsInput = row.querySelector('.cartons');
-      const cartons = row.dataset.review === '1' ? 0 : Math.max(0, parseInt(cartonsInput.value || '0', 10));
-      cartonsInput.value = cartons;
-      const pack = parseInt(row.dataset.pack, 10);
-      const units = cartons * pack;
-      const price = parseFloat(row.dataset.price);
+      const input = row.querySelector('.quantity');
+      const quantity = Math.max(0, Math.floor(Number(input.value || 0)));
+      input.value = quantity;
+      const pack = Number(row.dataset.pack);
+      const units = live ? quantity : quantity * pack;
+      const price = Number(row.dataset.price);
       const value = units * price;
+      const alternativeUnits = Number(row.dataset.minMaxUnits);
       if (!live) row.querySelector('.units').textContent = units;
       row.querySelector('.line-value').textContent = money(value);
-      row.querySelector('.print-value').textContent = cartons;
+      row.querySelector('.print-value').textContent = quantity;
       row.classList.toggle('disabled-row', !checkbox.checked || units <= 0);
-      if (checkbox.checked && units > 0) {
+      if (!row.hidden && checkbox.checked && units > 0) {
         supplierTotal += value;
         grandTotal += value;
-        minMaxTotal += Number(row.dataset.minMaxUnits) * price;
+        orderUnits += units;
+        d7Total += alternativeUnits * price;
+        d7Units += alternativeUnits;
         supplierTotals.set(supplier, (supplierTotals.get(supplier) || 0) + value);
         selected++;
+        if (row.dataset.priceSuspicious === '1') uncertainPrices++;
       }
     });
-    if (live) {
-      section.querySelector('.subtotal').textContent = supplierTotal ? money(supplierTotal) : '';
-    }
+    if (live) section.querySelector('.subtotal').textContent = supplierTotal ? money(supplierTotal) : '';
   });
   document.querySelectorAll('.mock .supplier').forEach(section => {
     const supplierTotal = supplierTotals.get(section.dataset.supplier) || 0;
@@ -431,30 +495,37 @@ function recalculate() {
   });
   const comparison = document.getElementById('basket-comparison');
   if (comparison) {
-    comparison.textContent = money(grandTotal) + ' vs ' + money(minMaxTotal)
-      + ' · różnica: ' + money(minMaxTotal - grandTotal);
+    comparison.textContent = `Obecny: ${orderUnits} szt. / ${money(grandTotal)} · D7: ${d7Units} szt. / ${money(d7Total)} · różnica: ${d7Units - orderUnits} szt. / ${money(d7Total - grandTotal)}`;
   }
   document.getElementById('global-total').textContent = money(grandTotal);
   document.getElementById('supplier-count').textContent = supplierTotals.size;
   document.getElementById('selected-count').textContent = selected;
+  const priceWarning = document.getElementById('price-warning');
+  priceWarning.hidden = uncertainPrices === 0;
+  const priceItemWord = uncertainPrices === 1 ? 'pozycja'
+    : uncertainPrices % 10 >= 2 && uncertainPrices % 10 <= 4
+      && (uncertainPrices % 100 < 12 || uncertainPrices % 100 > 14) ? 'pozycje' : 'pozycji';
+  priceWarning.textContent = uncertainPrices
+    ? `Niepewna cena zakupu / możliwy gratis: ${uncertainPrices} ${priceItemWord} w koszyku.`
+    : '';
 }
-document.querySelectorAll('.include-item, .cartons').forEach(control => control.addEventListener('input', recalculate));
-document.querySelectorAll('.include-item').forEach(control => control.addEventListener('change', recalculate));
+supplierSelect.addEventListener('change', applyFilters);
+document.getElementById('search-filter').addEventListener('input', applyFilters);
+document.getElementById('only-order').addEventListener('change', applyFilters);
+document.querySelectorAll('.include-item, .quantity').forEach(control => control.addEventListener('input', applyFilters));
+document.querySelectorAll('.include-item').forEach(control => control.addEventListener('change', applyFilters));
 function downloadCsv() {
-  const header = live ? ['Dostawca','Kod towaru','Nazwa','Ilość','Jednostka','Cena zakupu','Wartość netto']
-    : ['Dostawca','Kod towaru','Nazwa','Liczba kartonów','Szt. w kartonie','Suma sztuk','Cena zakupu','Wartość netto'];
+  const header = ['Dostawca','Kod towaru','Nazwa','Ilość','Jednostka','Cena zakupu','Wartość netto'];
   const lines = [header];
   document.querySelectorAll('.item-row').forEach(row => {
-    if (row.dataset.review === '1' || !row.querySelector('.include-item').checked) return;
+    if (row.hidden || !row.querySelector('.include-item').checked) return;
     const source = reportRows.find(item => item.sku === row.dataset.sku);
     if (!source) return;
-    const cartons = parseInt(row.querySelector('.cartons').value || '0', 10);
-    const pack = parseInt(row.dataset.pack, 10);
-    const units = cartons * pack;
+    const quantity = Math.max(0, Math.floor(Number(row.querySelector('.quantity').value || 0)));
+    const units = live ? quantity : quantity * Number(row.dataset.pack);
     if (units <= 0) return;
-    const price = parseFloat(row.dataset.price);
-    const quantities = live ? [units, source.unit] : [cartons, pack, units];
-    lines.push([source.supplier_name, source.sku, source.product_name, ...quantities, price, units * price]
+    const price = Number(row.dataset.price);
+    lines.push([source.supplier_name, source.sku, source.product_name, units, source.unit, price, units * price]
       .map(value => '"' + String(value).replaceAll('"','""') + '"'));
   });
   const blob = new Blob(['\ufeff' + lines.map(line => Array.isArray(line) ? line.join(',') : line).join('\n')], {type: 'text/csv;charset=utf-8'});
@@ -478,7 +549,7 @@ document.querySelectorAll('[data-group]').forEach(button => button.addEventListe
   if (group.tagName === 'DETAILS') group.open = true;
   group.scrollIntoView({block: 'start'});
 }));
-recalculate();
+applyFilters();
 """
 
     shortcuts = ""
@@ -489,9 +560,15 @@ recalculate();
         )
     document = f"""<!doctype html>
 <html lang="pl"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>{title} {report_date.isoformat()}</title><style>{css}</style></head>
-<body class="{'live' if live else 'mock'}"><header><h1>{title} — {report_date.isoformat()}</h1></header>
+<body class="{'live' if live else 'mock'}"><header><h1>{title} — {report_date.isoformat()}</h1>{warehouse_notice}</header>
+<div class="filters" aria-label="Filtry raportu">
+<label>Dostawca <select id="supplier-filter"><option value="">Wszyscy</option></select></label>
+<label>Szukaj (nazwa / kod) <input id="search-filter" type="search" autocomplete="off"></label>
+<label class="check-filter"><input id="only-order" type="checkbox"> Tylko do zamówienia (ilość &gt; 0)</label>
+<label>Grupa / cecha <select disabled title="Czeka na weryfikację w Navireo"><option>czeka na weryfikację w Navireo</option></select></label>
+</div>
 <div class="toolbar">{shortcuts}<button id="print-report" type="button">Drukuj / Zapisz jako PDF</button><button id="download-csv" type="button">Pobierz zaktualizowany CSV</button></div>
-<section class="summary"><div class="summary-card"><strong>Wartość netto koszyka</strong><div id="global-total">0 zł</div></div><div class="summary-card"><strong>Liczba dostawców</strong><div id="supplier-count">0</div></div><div class="summary-card"><strong>Pozycje w koszyku</strong><div id="selected-count">0</div></div></section>
+<section class="summary"><div class="summary-card"><strong>Wartość netto koszyka (widoczny widok)</strong><div id="global-total">0 zł</div><div id="price-warning" class="price-warning" hidden></div></div><div class="summary-card"><strong>Liczba dostawców</strong><div id="supplier-count">0</div></div><div class="summary-card"><strong>Pozycje w koszyku</strong><div id="selected-count">0</div></div></section>
 {comparison}
 <div class="warning">{html.escape(warning)}</div>
 <script type="application/json" id="report-rows">{rows_json}</script>

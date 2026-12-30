@@ -37,8 +37,9 @@ def test_sample_includes_orders_with_and_without_later_receipts() -> None:
     ]
     sample = select_preview(rows, 10)
     assert len(sample) == 10
-    assert [r["sales_14d"] for r in sample[:8]] == list(range(10, 2, -1))
-    assert [r["last_zd_date"] for r in sample[8:]] == ["2026-12-09", "2026-12-04"]
+    assert [r["sales_14d"] for r in sample] == sorted(
+        (r["sales_14d"] for r in rows), reverse=True
+    )[:10]
 
 
 def test_rounding_up_to_pack_size_returns_cartons_and_units() -> None:
@@ -81,33 +82,31 @@ def test_fractional_stock_equal_to_min_does_not_trigger_replenishment() -> None:
     assert evaluate_inventory([row], replenishment_mode="min_max") == ([], {})
 
 
-def test_compare_keeps_legacy_basket_and_rounds_d14_to_full_packs() -> None:
+def test_compare_keeps_legacy_basket_and_rounds_d7_to_full_packs() -> None:
     row = generate_mock_data()[0]
     comparison, totals = evaluate_inventory([row])
     candidate = comparison[0]
-    assert (candidate["min_stock"], candidate["max_stock"]) == (33.6, 56)
+    assert (candidate["min_stock"], candidate["max_stock"]) == (33.6, 44.8)
     assert (candidate["legacy_cartons_qty"], candidate["legacy_total_units_qty"]) == (3, 18)
-    assert (candidate["min_max_cartons_qty"], candidate["min_max_total_units_qty"]) == (7, 42)
+    assert (candidate["min_max_cartons_qty"], candidate["min_max_total_units_qty"]) == (5, 30)
     assert candidate["total_units_qty"] == 18
     assert totals == evaluate_inventory([row], replenishment_mode="legacy")[1]
     selected, selected_totals = evaluate_inventory([row], replenishment_mode="min_max")
-    assert selected[0]["total_units_qty"] == 42
-    assert selected_totals[row["supplier_name"]]["order_value"] == 3775.80
+    assert selected[0]["total_units_qty"] == 30
+    assert selected_totals[row["supplier_name"]]["order_value"] == 2697.00
     assert evaluate_inventory([row], replenishment_mode="min_max", order_cycle_days=0)[1] == totals
 
 
-@pytest.mark.parametrize("age, overdue", [(17, False), (18, True)])
-def test_overdue_is_only_an_alarm_even_with_a_later_receipt(age: int, overdue: bool) -> None:
+def test_historical_zd_does_not_zero_replenishment_quantity() -> None:
     row = dict(generate_mock_data()[0], navireo=True, lead_time_days=10, current_stock=2,
-               zd_qty_90d=100, last_zd_date="2026-12-01", later_pz_date="2026-12-11")
-    candidates, totals = evaluate_inventory(
-        [row], as_of=date(2026, 12, 1) + timedelta(days=age), replenishment_mode="min_max",
-    )
+               zd_qty_90d=100, last_zd_date="2026-12-01", pack_size=1)
+    candidates, totals = evaluate_inventory([row], replenishment_mode="min_max")
     item = candidates[0]
-    assert item["order_overdue"] is overdue
-    assert item["check_order"] and item["zd_qty_90d"] == 100
-    assert item["legacy_total_units_qty"] == item["min_max_total_units_qty"] == item["total_units_qty"] == 0
-    assert totals[row["supplier_name"]]["order_value"] == 0
+    assert item["last_zd_date"] == "2026-12-01"
+    assert item["legacy_total_units_qty"] > 0
+    assert item["min_max_total_units_qty"] > 0
+    assert item["total_units_qty"] == item["min_max_total_units_qty"]
+    assert totals[row["supplier_name"]]["order_value"] > 0
 
 
 def test_conflicting_supplier_minima_use_the_higher_amount_in_either_order() -> None:
@@ -121,7 +120,7 @@ def test_conflicting_supplier_minima_use_the_higher_amount_in_either_order() -> 
 
 @pytest.mark.parametrize("key,value", [
     ("REPLENISHMENT_MODE", "invalid"), ("ORDER_CYCLE_DAYS", "-1"),
-    ("ORDER_GRACE_DAYS", "-1"), ("SAFETY_MULTIPLIER", "0"),
+    ("SAFETY_MULTIPLIER", "0"),
 ])
 def test_invalid_calibration_settings_fail_explicitly(monkeypatch, key: str, value: str) -> None:
     monkeypatch.setenv(key, value)
@@ -141,6 +140,29 @@ def test_missing_moq_amount_is_zero_when_minimum_is_met() -> None:
 
     assert summary["Supplier A"]["BELOW_MOQ"] is False
     assert summary["Supplier A"]["missing_amount"] == 0.0
+
+
+def test_low_or_free_purchase_price_is_marked_suspicious() -> None:
+    base = dict(generate_mock_data()[0], current_stock=0)
+    rows, _ = evaluate_inventory([
+        dict(base, sku="FREE", last_purchase_price=0),
+        dict(base, sku="CHEAP", last_purchase_price=0.01),
+        dict(base, sku="NORMAL", last_purchase_price=0.02),
+    ])
+    assert {row["sku"]: row["price_suspicious"] for row in rows} == {
+        "FREE": True, "CHEAP": True, "NORMAL": False,
+    }
+
+
+def test_default_order_cycle_is_seven_days(monkeypatch) -> None:
+    monkeypatch.delenv("ORDER_CYCLE_DAYS", raising=False)
+    assert load_settings().order_cycle_days == 7
+
+    row = generate_mock_data()[0]
+    candidate, _ = evaluate_inventory([row], order_cycle_days=7)
+    assert candidate[0]["order_cycle_days"] == 7
+    assert candidate[0]["legacy_total_units_qty"] == 18
+    assert candidate[0]["min_max_total_units_qty"] == 30
 
 
 def test_recently_recommended_within_48h(tmp_path: Path) -> None:

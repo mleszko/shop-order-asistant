@@ -9,7 +9,7 @@ from typing import Any, Iterable
 from openpyxl import Workbook
 from openpyxl.styles import Alignment, Font, PatternFill
 
-from outputs.html_builder import priority_label
+from outputs.html_builder import _warehouse_file_token, priority_label
 
 
 def generate_excel_report(
@@ -19,6 +19,7 @@ def generate_excel_report(
     report_date: date | None = None,
     *,
     preview: bool = False,
+    warehouse: str = "",
 ) -> Path:
     """Generate a Polish workbook with overall and per-supplier sheets."""
 
@@ -27,7 +28,8 @@ def generate_excel_report(
     live = any(row.get("navireo") for row in rows)
     output_path = Path(output_dir)
     output_path.mkdir(parents=True, exist_ok=True)
-    file_path = output_path / f"zamowienie_{report_date.isoformat()}.xlsx"
+    file_token = f"_{_warehouse_file_token(warehouse)}" if warehouse else ""
+    file_path = output_path / f"zamowienie{file_token}_{report_date.isoformat()}.xlsx"
 
     workbook = Workbook()
     overall = workbook.active
@@ -44,8 +46,8 @@ def generate_excel_report(
         headers = [
             "Dostawca", "Kod towaru", "Nazwa", "Sugestia", "Ilość do zakupu", "Jednostka",
             "Cena zakupu", "Wartość netto", "Stan", "Sprzedaż 14 dni", "Sprzedaż 30 dni",
-            "Sprzedaż 365 dni", "Czas dostawy (dni)", "Źródło terminu", "Suma ZD (90 dni)",
-            "Ostatnie ZD", "Późniejsze PZ (nie potwierdza realizacji)", "Uzasadnienie", "Dlaczego?",
+            "Sprzedaż 365 dni", "Czas dostawy (dni)", "Źródło terminu", "Data ostatniego ZD",
+            "Uzasadnienie", "Dlaczego?",
         ]
     overall.append(headers)
 
@@ -94,13 +96,13 @@ def generate_excel_report(
 
 
 def _navireo_row(row: dict[str, Any]) -> list[Any]:
-    units = 0 if row["check_order"] else row["adjusted_units_qty"]
+    units = row["adjusted_units_qty"]
     return [
         row["supplier_name"], row["sku"], row["product_name"], priority_label(row),
         units, row["unit"], row["last_purchase_price"], round(units * row["last_purchase_price"], 2),
         row["current_stock"], row["sales_14d"], row["sales_30d"], row["sales_365d"],
-        row["lead_time_days"], "Założenie" if row["estimated_lead_time"] else "Kartoteka",
-        row["zd_qty_90d"], row["last_zd_date"], row["later_pz_date"],
+        row["lead_time_days"], "Założony" if row["estimated_lead_time"] else "Potwierdzony z ERP",
+        row.get("last_zd_date") or "Brak danych",
         row["rationale_short"], row["rationale_detailed"],
     ]
 
