@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
@@ -28,7 +29,8 @@ class MockLLM:
             str(getattr(message, "content", message))
             for message in prompt
         )
-        sku = next((value for value in ("PROMO-1", "TEST-1") if value in prompt_text), "TEST-1")
+        rows = [json.loads(line) for line in prompt_text.splitlines() if line.startswith("{")]
+        sku = str(rows[0].get("sku", rows[0].get("kod pozycji (tylko do wyniku)"))) if rows else "TEST-1"
         return AnalystOutput(analyses=[
             PositionAnalysis(
                 sku=sku,
@@ -179,6 +181,82 @@ def test_navireo_llm_explains_but_cannot_change_quantity_or_priority() -> None:
     })
     assert forged["analyses"][0]["adjusted_cartons_qty"] == 3
     assert forged["analyses"][0]["priority"] == "PILNE"
+
+
+@pytest.mark.parametrize("navireo", [True, False])
+def test_llm_receives_product_name_without_separate_erp_identifiers(navireo: bool) -> None:
+    responder = MockLLM()
+    candidate = base_candidate(
+        navireo=navireo,
+        sku="SECRET-SKU-492",
+        product_name="Choinka świąteczna MarkaSekretna 190 cm",
+        supplier_name="Tajny Dostawca",
+        unit="Sekretna Jednostka",
+    )
+    run_order_graph([candidate], {}, llm_client=responder)
+
+    prompt = "\n".join(message.content for message in responder.prompt)
+    assert "Choinka świąteczna MarkaSekretna 190 cm" in prompt
+    assert "100.0" in prompt
+    for secret in ("SECRET-SKU-492", "Tajny Dostawca", "Sekretna Jednostka"):
+        assert secret not in prompt
+
+
+@pytest.mark.parametrize("navireo", [True, False])
+def test_previously_unrecognized_product_is_sent_to_llm(navireo: bool) -> None:
+    responder = MockLLM(cartons=2)
+    unknown = base_candidate(
+        navireo=navireo, sku="UNKNOWN", product_name="MarkaSekretna XZ-123",
+    )
+    known = base_candidate(
+        navireo=navireo, sku="KNOWN", product_name="Dywan inna marka",
+    )
+    result = run_order_graph([unknown, known], {}, llm_client=responder)
+
+    assert [item["sku"] for item in result["analyses"]] == ["UNKNOWN", "KNOWN"]
+    assert result["analyses"][0]["adjusted_cartons_qty"] == (3 if navireo else 2)
+    prompt = "\n".join(message.content for message in responder.prompt)
+    assert "MarkaSekretna XZ-123" in prompt
+    assert "UNKNOWN" not in prompt
+    assert "dywan" in prompt.lower()
+
+
+def test_navireo_batches_keep_anonymous_numbers_mapped_to_original_products() -> None:
+    class BatchResponder:
+        def __init__(self) -> None:
+            self.prompts: list[str] = []
+
+        def invoke(self, prompt):
+            text = "\n".join(message.content for message in prompt)
+            self.prompts.append(text)
+            rows = [json.loads(line) for line in text.splitlines() if line.startswith("{")]
+            return AnalystOutput(analyses=[
+                PositionAnalysis(
+                    sku=row["sku"], adjusted_cartons_qty=0, priority="STANDARD",
+                    rationale_short=f"Proponuję uzupełnić pozycję numer {row['sku']}.",
+                    rationale_detailed="Zapas jest niski. Sprawdź termin dostawy.",
+                )
+                for row in rows
+            ])
+
+    responder = BatchResponder()
+    candidates = [
+        base_candidate(
+            navireo=True, sku=f"SKU-{number}", product_name="Nieznany" if number == 12 else "Dywan",
+        )
+        for number in range(27)
+    ]
+    result = run_order_graph(candidates, {}, llm_client=responder)
+
+    assert len(responder.prompts) == 2
+    assert result["llm_usage"]["calls"] == 2
+    assert result["analyses"][11]["rationale_short"].endswith("numer 12.")
+    assert result["analyses"][12]["rationale_short"].endswith("numer 13.")
+    assert result["analyses"][24]["rationale_short"].endswith("numer 25.")
+    assert result["analyses"][25]["rationale_short"].endswith("numer 1.")
+    assert result["analyses"][26]["rationale_short"].endswith("numer 2.")
+    assert all("SKU-" not in text for text in responder.prompts)
+    assert "Nieznany" in responder.prompts[0]
 
 
 def test_polish_date_context_includes_easter_and_season() -> None:

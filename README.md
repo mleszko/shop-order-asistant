@@ -4,6 +4,10 @@ Moduł wspomagający zamówienia zakupowe. Pobiera dane ze wskazanego magazynu E
 
 Decyzje zakupowe pozostają po stronie użytkownika: system nie składa zamówień automatycznie.
 
+> **Ograniczenie alfy:** raport obejmuje domyślnie najwyżej 100 kandydatów (`MAX_LLM_CANDIDATES`).
+> To nie jest pełna lista zakupów: bez `--preview` wybierane są pierwsze pozycje, niekoniecznie najpilniejsze.
+> Przed wdrożeniem pełnego raportu trzeba zapewnić obsługę wszystkich pozycji, a nie tylko zwiększyć limit LLM.
+
 ## Najważniejsze możliwości
 
 - Tryb ERP i tryb demonstracyjny z danymi syntetycznymi.
@@ -83,7 +87,8 @@ pytest
 - Integracja ERP może używać wyłącznie dedykowanego konta do odczytu.
 - `.env`, bazę `data/*.db`, raporty i wydruki traktuj jako lokalne artefakty robocze.
 - Nie dodawaj do repozytorium produktów, dostawców, stanów magazynowych ani poświadczeń.
-- Wysyłka do LLM powinna być ograniczona do zagregowanych metryk zgodnie z konfiguracją i wymaganiami firmy.
+- Gdy skonfigurowano LLM, aplikacja wysyła nazwy produktów i dokładne metryki, m.in. stany, sprzedaż i ceny zakupu, również przy `--dry-run`. Osobne pola z kodem ERP i nazwą dostawcy nie są wysyłane, ale mogą występować w nazwie produktu.
+- Wysyłkę danych handlowych należy uzgodnić z firmą. Dane wysyłane do LLM nie są anonimowe.
 
 Więcej informacji o architekturze i wymaganiach:
 

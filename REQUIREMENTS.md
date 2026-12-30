@@ -4,7 +4,7 @@
 Budowa lokalnego systemu wspomagającego podejmowanie decyzji zakupowych (generowanie propozycji zamówień do dostawców) dla hurtowni i sieci sklepów detalicznych (3 sklepy + hurtownia: dywany, artykuły domowe, ogrodowe i sezonowe).
 
 * **Model działania (Human-in-the-Loop):** System nie składa zamówień automatycznie. Generuje gotowe propozycje z uzasadnieniem, które kupiec przegląda, koryguje i zatwierdza.
-* **Środowisko i bezpieczeństwo:** Uruchamiany cyklicznie na lokalnym serwerze Windows (Harmonogram Zadań Windows). Dostęp do bazy ERP **wyłącznie w trybie Read-Only (`SELECT`)**. Do zewnętrznego API LLM trafiają wyłącznie zagregowane metryki produktowe (zero danych osobowych i danych klientów).
+* **Środowisko i bezpieczeństwo:** Uruchamiany cyklicznie na lokalnym serwerze Windows (Harmonogram Zadań Windows). Dostęp do bazy ERP **wyłącznie w trybie Read-Only (`SELECT`)**. Do zewnętrznego API LLM trafiają nazwy produktów oraz dokładne metryki. Osobne pola z kodem ERP i dostawcą nie są wysyłane, ale mogą występować w nazwie produktu. Wysyłkę danych handlowych należy uzgodnić z firmą.
 * **Iteracyjność:** Etap 1 (MVP) działa bez ingerencji w kod/bazę ERP – generuje samodzielny interaktywny plik HTML (możliwy do podlinkowania z ERP) oraz powiadomienie e-mail.
 
 ---

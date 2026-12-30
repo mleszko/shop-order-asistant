@@ -1,7 +1,7 @@
 # Specyfikacja Systemu: Agent Zamówień Zakupowych (PO Assistant)
 
 ## 1. Architektura i przepływ (Human-in-the-Loop)
-System działa cyklicznie (Task Scheduler), pobiera zagregowane dane z jednego wybranego magazynu (Read-Only) i generuje lokalny interaktywny raport HTML oraz powiadomienie e-mail. W Alfie v1 decyzja i ilość pozostają po stronie pracownika; Dla danych Navireo LLM pisze tylko uzasadnienia (w paczkach po 25 pozycji, bez nazw dostawców); ilości i priorytetów nie zmienia.
+System działa cyklicznie (Task Scheduler), pobiera zagregowane dane z jednego wybranego magazynu (Read-Only) i generuje lokalny interaktywny raport HTML oraz powiadomienie e-mail. W Alfie v1 decyzja i ilość pozostają po stronie pracownika; dla danych Navireo LLM pisze tylko uzasadnienia (w paczkach po 25 pozycji); ilości i priorytetów nie zmienia.
 
 ## 2. Źródło danych (`query.sql` / widok ERP)
 Oczekiwane kolumny z widoku SQL:
@@ -17,12 +17,13 @@ Oczekiwane kolumny z widoku SQL:
 - **Cena zakupu:** cena `<= 0,01 zł` otrzymuje ostrzeżenie o możliwym gratisie lub niepewnej cenie. Marża roczna jest niedostępna, więc raport nie wykrywa promocji na podstawie marży.
 
 ### Warstwa AI (`LangGraph` – `analyst_agent_node` + `verifier_loop_node`):
-- W Alfie v1 analiza Navireo jest deterministyczna i lokalna; LLM nie steruje ilością ani priorytetem zakupowym. Żadne identyfikatory, nazwy dostawców ani wartości handlowe nie są w tym przepływie wysyłane do usługi LLM.
+- W Alfie v1 decyzje Navireo są deterministyczne i lokalne; LLM nie steruje ilością ani priorytetem zakupowym. Jeśli jest skonfigurowany, otrzymuje nazwy produktów i dokładne metryki, w tym ceny i stany, również przy `--dry-run`. Osobne pola z kodem ERP i dostawcą nie są wysyłane, lecz mogą występować w nazwie produktu. Numer pozycji w zapytaniu jest tymczasowy. Wysyłka danych handlowych wymaga uzgodnienia z firmą; dane nie są anonimowe.
 - **Marża i gazetki (priorytet nad ceną):** Porównanie `margin_14d_pct` z `margin_365d_pct` wymaga obu pomiarów. Obecny odczyt Navireo nie dostarcza marży rocznej: pokazujemy brak danych i nie wnioskujemy o promocji z marży.
 - **Sezonowość i pogoda:** Uwzględnienie ruchomej Wielkanocy (marzec vs kwiecień), sprzedaży YoY oraz prognozy/sezonu pogodowego jako sygnału ostrzegawczego dla kategorii sezonowych.
 - **Pętla weryfikacyjna (`verifier_loop_node`):** Sprawdza reguły biznesowe (np. czy zamówienie nie przekracza limitu lub nie dubluje towaru po promocji) i w razie potrzeby cofa do poprawy przez analityka (max 1 pętla).
 
 ## 4. Outputy i anty-spam
+- **Limit alfy:** raport zawiera domyślnie najwyżej 100 kandydatów (`MAX_LLM_CANDIDATES`). Bez `--preview` są to pierwsze pozycje, niekoniecznie najpilniejsze; raport oznaczany jest jako próbka, gdy kandydatów jest więcej niż limit. Przed pełnym wdrożeniem zapewnić przetworzenie wszystkich kandydatów.
 - **Anty-spam (`state.db`):** Zapis każdego uruchomienia (`run_date`, `sku`, `qty`, `status`). Blokada ponownej wysyłki maila tego samego dnia (chyba że flaga `--force`).
 - **Lokalna historia (`data/orders.db`):** `--save-order-history` zapisuje identyfikatory i ilości wierszy ZD/PZ z bieżącego odczytu, również przy `--dry-run`, bez oznaczania wysyłki. Ponowny odczyt aktualizuje wiersz zamiast dublować ilości. Historia jest pomocnicza; raport wymaga świeżego odczytu ERP i nie traktuje starych wpisów jako otwartych zamówień.
 - **Interaktywny HTML (`output/zamowienie_<magazyn>_YYYY-MM-DD.html`):** Zero zewnętrznych CDN (działa offline w sieci lokalnej). Widoczny magazyn, filtry dostawcy i tekstu, wykluczanie pozycji, edycja ilości i przeliczenie wartości netto, przycisk **Drukuj / PDF** (`@media print` A4) oraz **Pobierz CSV**. Grupy i cechy pozostają nieaktywne do weryfikacji schematu Navireo.
